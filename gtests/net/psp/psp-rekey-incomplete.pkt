@@ -1,0 +1,67 @@
+// Test that we refuse a rekey until PSP is fully established, that is
+// until the Tx key is installed and peer_tx has been set. A refused
+// rekey must leave the old state usable.
+
+--psp_udp_port=1000
+
+// Initialize connection
+    0 socket(..., SOCK_STREAM, IPPROTO_TCP) = 3
+   +0 setsockopt(3, SOL_SOCKET, SO_REUSEADDR, [1], 4) = 0
+   +0 bind(3, ..., ...) = 0
+   +0 listen(3, 1) = 0
+
+  +.1 < S 0:0(0) win 50000 <mss 1000,nop,wscale 0>
+   +0 > S. 0:0(0) ack 1 <mss MSS,nop,wscale 8>
+  +.1 < . 1:1(0) ack 1 win 50000
+   +0 accept(3, ..., ...) = 4
+
+// PSP-RX state. Traffic is still cleartext in both directions.
+   +0 psp_rx_assoc(4, [7]) = 0
+
+   +0 send(4, ..., 500, 0) = 500
+   +0 > P. 1:501(500) ack 1
+   +0 < . 1:1(0) ack 501 win 50000
+
+// Rotate so the next SPI lands in the other phase, but we have no Tx key.
+   +0 psp_key_rotate() = 0
+   +0 psp_rx_assoc(4, [8]) = -1 EBUSY (Device or resource busy)
+
+// Cleartext is still accepted, and it does. peer_tx not set
+ +0.1 < P. 1:501(500) ack 501 win 50000
+   +0 > . 501:501(0) ack 501
+   +0 recv(4, ..., 1000, 0) = 500
+
+// Install the Tx key. peer_tx is still unset.
+   +0 psp_tx_assoc(4, 23) = 0
+
+   +0 send(4, ..., 500, 0) = 500
+   +0 > encap psp spi 23 P. 501:1001(500) ack 501
+ +0.1 < . 501:501(0) ack 1001 win 50000
+
+// Still refused: half-established state is not rekeyable.
+   +0 psp_rx_assoc(4, [9]) = -1 EBUSY (Device or resource busy)
+
+// A Tx rekey is refused for the same reason.
+   +0 psp_tx_assoc(4, 24) = -1 EBUSY (Device or resource busy)
+
+// An authenticated packet from the peer sets peer_tx.
+ +0.1 < encap psp spi 7 . 501:501(0) ack 1001 win 50000
+
+// Both rekeys succeed now.
+   +0 psp_tx_assoc(4, 24) = 0
+   +0 psp_rx_assoc(4, [10]) = 0
+
+// New keys in both directions.
+   +0 send(4, ..., 500, 0) = 500
+   +0 > encap psp spi 24 P. 1001:1501(500) ack 501
+   +0 < encap psp spi 10 . 501:501(0) ack 1501 win 50000
+
+ +0.1 < encap psp spi 10 P. 501:1001(500) ack 1501 win 50000
++0.04 > encap psp spi 24 . 1501:1501(0) ack 1001
+   +0 recv(4, ..., 1000, 0) = 500
+
+// PSP encapsulated FIN handshake
+  +.1 close(4) = 0
+   +0 > encap psp spi 24 F. 1501:1501(0) ack 1001
+  +.1 < encap psp spi 10 F. 1001:1001(0) ack 1502 win 50000
++.001 > encap psp spi 24 . 1502:1502(0) ack 1002
